@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from ecommerce_pipeline.postgres_models import Base
 
 def migrate(engine, mongo_db, redis_client=None, neo4j_driver=None):
     """Create all database tables, indexes, and constraints.
@@ -31,8 +32,24 @@ def migrate(engine, mongo_db, redis_client=None, neo4j_driver=None):
         redis_client: redis.Redis instance or None (Phase 2+)
         neo4j_driver: neo4j.Driver instance or None (Phase 3)
     """
-    pass  # TODO: Phase 1 — create Postgres tables and MongoDB indexes
+    # pass  # TODO: Phase 1 — create Postgres tables and MongoDB indexes
+    
+    # Create Postgres tables
+    Base.metadata.create_all(engine)
 
+    # Create MongoDB indexes
+    mongo_db.product_catalog.create_index([("id", 1)])
+    mongo_db.product_catalog.create_index([("name", 1)])
+    mongo_db.product_catalog.create_index([("category", 1)])
+    mongo_db.product_catalog.create_index([("category", 1), ("name", 1)])
+    mongo_db.order_snapshots.create_index([("order_id", 1)])
+    mongo_db.order_snapshots.create_index([("created_at", -1)])
+    mongo_db.order_snapshots.create_index([("customer.id", 1)])
+
+    # Add a Neo4j uniqueness constraint
+    if neo4j_driver is not None:
+        with neo4j_driver.session() as session:
+            session.run("CREATE CONSTRAINT product_id IF NOT EXISTS FOR (p:Product) REQUIRE p.id IS UNIQUE")
 
 # ---------------------------------------------------------------------------
 # CLI entry point

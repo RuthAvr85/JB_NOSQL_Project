@@ -24,6 +24,9 @@ load_dotenv()
 
 SEED_DIR = Path(__file__).parent.parent / "seed_data"
 
+import json
+from sqlalchemy.orm import sessionmaker
+from ecommerce_pipeline.postgres_models import Products, Customers
 
 def seed(engine, mongo_db, redis_client=None, neo4j_driver=None):
     """Load seed data into all databases.
@@ -41,8 +44,112 @@ def seed(engine, mongo_db, redis_client=None, neo4j_driver=None):
         customers = json.load(open(SEED_DIR / "customers.json"))
         historical_orders = json.load(open(SEED_DIR / "historical_orders.json"))
     """
-    pass  # TODO: Phase 1 — load products and customers into Postgres + MongoDB
+    # pass  # TODO: Phase 1 — load products and customers into Postgres + MongoDB
 
+    # Load into Postgres and MongoDB
+    Session = sessionmaker(bind=engine)
+    session = Session()
+
+    with open(SEED_DIR / "products.json") as f:
+        products_data = json.load(f)
+
+    mongo_results = mongo_db.product_catalog.insert_many(products_data)
+    mongo_ids = mongo_results.inserted_ids
+
+    for product_dict, mongo_id in zip(products_data, mongo_ids):
+        product = Products(
+            product_id=product_dict['id'],
+            product_name=product_dict['name'],
+            category=product_dict['category'],
+            unit_price=product_dict['price'],
+            stock_quantity=product_dict['stock_quantity'],
+            mongo_product_id=str(mongo_id)
+        )
+        session.add(product)
+
+
+    with open(SEED_DIR / "customers.json") as ff:
+        customers_data = json.load(ff)
+
+    for customer_dict in customers_data:
+        customer = Customers(
+            id=customer_dict['id'],
+            name=customer_dict['name'],
+            email=customer_dict['email']
+        )
+        session.add(customer)
+
+    # with open(SEED_DIR / "historical_orders.json") as fff:
+    #     orders_data = json.load(fff)
+
+    # product_price_map = {p['id']: p['price'] for p in products_data}
+
+    # for order_dict in orders_data:
+    #     total_amount = 0
+    #     for product_id in order_dict["product_ids"]:
+    #         price = product_price_map[product_id]
+    #         total_amount += price
+
+    #     order = Orders(
+    #         order_id=order_dict['order_id'],
+    #         customer_id=order_dict['customer_id'],
+    #         total_amount=total_amount,
+    #         created_at=order_dict['created_at'],
+    #         snapshot_id="placeholder"
+    #     )
+    #     session.add(order)
+    #     session.flush() 
+
+    #     for product_id in order_dict["product_ids"]:
+    #         price = product_price_map[product_id]
+    #         order_item = OrderItems(
+    #             order_id=order_dict['order_id'],
+    #             product_id=product_id,
+    #             quantity=1,
+    #             price_at_purchase=price
+    #         )
+    #         session.add(order_item)
+
+    session.commit()
+    session.close()
+
+    # from sqlalchemy import text
+    # with engine.connect() as conn:
+    #     conn.execute(text("SELECT setval('orders_order_id_seq', (SELECT MAX(order_id) FROM orders))"))
+    #     conn.commit()
+
+    # phase2
+    if redis_client is not None:
+        Session = sessionmaker(bind=engine)
+        session = Session()
+        try:
+            all_products = session.query(Products).all()
+            for product in all_products:
+                key = f"inventory:{product.product_id}"
+                redis_client.set(key, str(product.stock_quantity))
+        finally:
+            session.close()
+
+    # phase 3
+    if neo4j_driver is not None:
+        with open(SEED_DIR / "historical_orders.json") as fff:
+            orders_data = json.load(fff)
+
+        from itertools import combinations
+        for order_dict in orders_data:
+            for product_id_1, product_id_2 in combinations(set(order_dict["product_ids"]),2):                      
+                with neo4j_driver.session() as session:
+                    session.run(
+                        """
+                        MERGE (a:Product {id: $product_id_1})
+                        MERGE (b:Product {id: $product_id_2})
+                        MERGE (a)-[r:BOUGHT_TOGETHER]-(b)
+                        ON CREATE SET r.weight = 1
+                        ON MATCH SET r.weight = r.weight + 1
+                        """,
+                        product_id_1=product_id_1,
+                        product_id_2=product_id_2,
+                    )
 
 # ---------------------------------------------------------------------------
 # CLI entry point
